@@ -1,4 +1,4 @@
-# AngelaMihomo Geo Data（城市级 IP 地理数据仓）
+# AngelaMihomo Geo Data（五藏 · 城市级 IP 地理数据仓）
 
 AngelaMihomo 的自有地理数据仓。本仓发布城市级 IP 地理数据文件，App 在首次启动时从本仓 Release 自动拉取、校验后落到本地，之后所有地理查询都在本地完成——运行时不依赖任何第三方在线地理服务。
 
