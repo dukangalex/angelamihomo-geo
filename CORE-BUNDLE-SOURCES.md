@@ -44,6 +44,23 @@
   AngelaMihomo App（lib/common/data_signature.dart）。
 - 换版时在本文件追加新版的取回日期、大小与 SHA-256，不改写历史记录。
 
+## 2026-12-07 刷新记录（tag 沿用 core-bundle-2026.12，覆盖更新）
+
+### BundleMRS.7z（新快照）
+
+- 取回日期：2026-12-07（官方 `latest` 滚动 Release「Release 2026-12-06 11:21」）
+- 大小：9,476,105 B
+- SHA-256：`7c33c961f8c4f3f341e12d24549c4c0518abf940ed106d429c94adbf338a95af`
+- 官方性验证：与发布者官方旁车 BundleMRS.7z.sha256sum 公布值逐字节一致；
+  整包 86,134 个条目，managed.js 引用的 50 条路径逐条核对存在（50/50，
+  含上游更名 category-ai-!cn / geolocation-!cn）。
+
+### zash.zip（升级 v3.30.0）
+
+- 原始资产：v3.30.0 Release（2026-10-29）的 `dist-no-fonts.zip`（自 v3.29.1 升级）
+- 大小：2,894,440 B
+- SHA-256：`ec794e7c4daf4c839ecbc0a1292fdaf7bc7a6e3e4a4ce284db2b32379145c278`
+
 ---
 
 # Core Bundle Source Records
@@ -96,3 +113,21 @@ official channel counts.
   AngelaMihomo app (lib/common/data_signature.dart).
 - On re-issue, append the new retrieval date, size and SHA-256 here;
   never rewrite history.
+
+## Refresh record, 2026-12-07 (tag core-bundle-2026.12 kept, in-place update)
+
+### BundleMRS.7z (new snapshot)
+
+- Retrieved: 2026-12-07 (official rolling `latest` release "Release 2026-12-06 11:21")
+- Size: 9,476,105 B
+- SHA-256: `7c33c961f8c4f3f341e12d24549c4c0518abf940ed106d429c94adbf338a95af`
+- Authenticity: byte-identical to the publisher's official BundleMRS.7z.sha256sum
+  sidecar; 86,134 entries, all 50 managed.js paths verified present (50/50,
+  including the upstream renames category-ai-!cn / geolocation-!cn).
+
+### zash.zip (upgraded to v3.30.0)
+
+- Original asset: `dist-no-fonts.zip` from the v3.30.0 release (2026-10-29),
+  upgraded from v3.29.1
+- Size: 2,894,440 B
+- SHA-256: `ec794e7c4daf4c839ecbc0a1292fdaf7bc7a6e3e4a4ce284db2b32379145c278`
