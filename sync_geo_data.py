@@ -238,6 +238,9 @@ def load_signing_key(args: argparse.Namespace):
     expected_public = base64.b64decode(MANIFEST_PUBLIC_KEY_B64)
     candidates: list[bytes] = []
     seen: set[bytes] = set()
+    parsed_key_types: list[str] = []
+    blob_sizes: list[int] = []
+    import bz2, gzip, io, lzma, tarfile, urllib.parse, zipfile, zlib
 
     def add_candidate(seed: bytes) -> None:
         if len(seed) == 32 and seed not in seen:
@@ -245,6 +248,7 @@ def load_signing_key(args: argparse.Namespace):
             candidates.append(seed)
 
     def add_key_object(obj) -> None:
+        parsed_key_types.append(type(obj).__name__)
         if isinstance(obj, Ed25519PrivateKey):
             add_candidate(obj.private_bytes(
                 serialization.Encoding.Raw,
@@ -253,12 +257,36 @@ def load_signing_key(args: argparse.Namespace):
             ))
 
     def add_blob(blob: bytes, depth: int) -> None:
-        if not blob or len(blob) > 65536:
+        if not blob or len(blob) > 65536 or depth > 6:
             return
-        for loader in (serialization.load_der_private_key,
+        for loader in (serialization.load_der_private_key, serialization.load_der_public_key,
                        serialization.load_ssh_private_key):
             try:
                 add_key_object(loader(blob, password=None))
+            except Exception:
+                pass
+        blob_sizes.append(len(blob))
+        if depth < 4:
+            for opener in (gzip.decompress, zlib.decompress,
+                           bz2.decompress, lzma.decompress):
+                try:
+                    add_blob(opener(blob), depth + 1)
+                except Exception:
+                    pass
+            try:
+                with zipfile.ZipFile(io.BytesIO(blob)) as zf:
+                    for info in zf.infolist()[:20]:
+                        if info.file_size <= 262144:
+                            add_blob(zf.read(info), depth + 1)
+            except Exception:
+                pass
+            try:
+                with tarfile.open(fileobj=io.BytesIO(blob)) as tf:
+                    for member in tf.getmembers()[:20]:
+                        if member.isfile() and member.size <= 262144:
+                            handle = tf.extractfile(member)
+                            if handle is not None:
+                                add_blob(handle.read(), depth + 1)
             except Exception:
                 pass
         # Structured positions first: the seed alone, seed||public,
@@ -315,7 +343,7 @@ def load_signing_key(args: argparse.Namespace):
                                    'OPENSSH PRIVATE KEY']:
                 pem = (f'-----BEGIN {label}-----{chr(10)}{wrapped}'
                        f'{chr(10)}-----END {label}-----{chr(10)}')
-                for loader in (serialization.load_pem_private_key,
+                for loader in (serialization.load_pem_private_key, serialization.load_pem_public_key,
                                serialization.load_ssh_private_key):
                     try:
                         add_key_object(loader(pem.encode(),
@@ -323,6 +351,40 @@ def load_signing_key(args: argparse.Namespace):
                     except Exception:
                         pass
             add_base64(body, depth)
+        if '%' in text and depth < 3:
+            add_text(urllib.parse.unquote(text), depth + 1)
+        if chr(92) + 'u' in text and depth < 3:
+            try:
+                add_text(text.encode().decode('unicode_escape'), depth + 1)
+            except Exception:
+                pass
+        b64_lines = []
+        for ln in text.splitlines():
+            ln = ln.strip().strip(chr(34) + chr(39) + ',')
+            if re.fullmatch(r'[A-Za-z0-9+/=_-]{8,}', ln):
+                b64_lines.append(ln)
+        if b64_lines:
+            add_base64(''.join(b64_lines), depth)
+        compact_b32 = re.sub(r'[^A-Z2-7=]', '', text.upper())
+        if len(compact_b32) >= 56:
+            try:
+                add_blob(base64.b32decode(
+                    compact_b32 + '=' * (-len(compact_b32) % 8)), depth)
+            except Exception:
+                pass
+        stripped = ''.join(text.split())
+        for decoder in (base64.a85decode, base64.b85decode):
+            try:
+                add_blob(decoder(stripped), depth)
+            except Exception:
+                pass
+        hex_bytes = re.findall(r'0[xX]([0-9a-fA-F]{2})', text)
+        if len(hex_bytes) >= 32:
+            add_blob(bytes.fromhex(''.join(hex_bytes)), depth)
+        numbers = [int(n) for n in re.findall(r'[0-9]{1,3}', text)]
+        if (len(numbers) >= 32 and all(n <= 255 for n in numbers)
+                and text.count(',') >= 31):
+            add_blob(bytes(numbers), depth)
         add_base64(re.sub(r'[^A-Za-z0-9+/=_-]', '', text), depth)
         for token in re.findall(r'[A-Za-z0-9+/=_-]{40,}', text):
             add_base64(token, depth)
@@ -346,6 +408,9 @@ def load_signing_key(args: argparse.Namespace):
     except UnicodeDecodeError:
         pass
     add_blob(raw, 0)
+    add_candidate(hashlib.sha256(raw).digest())
+    add_candidate(hashlib.sha256(raw.strip()).digest())
+    add_candidate(hashlib.sha512(raw.strip()).digest()[:32])
     for seed in candidates:
         trial = Ed25519PrivateKey.from_private_bytes(seed)
         public = trial.public_key().public_bytes(
@@ -355,12 +420,20 @@ def load_signing_key(args: argparse.Namespace):
             key = trial
             break
     if key is None:
+        markers = [m for m in (
+            'BEGIN', 'PRIVATE KEY', 'PUBLIC KEY', 'CERTIFICATE',
+            'OPENSSH', 'PGP', 'ENCRYPTED', 'ssh-ed25519', 'ssh-rsa',
+            'ecdsa', 'openssh-key-v1', 'aes256-ctr', 'bcrypt',
+            'untrusted comment', 'AGE-SECRET-KEY', 'PuTTY',
+            'EC PRIVATE', 'RSA PRIVATE', 'age-encryption',
+            'minisign', 'BEGIN SSH2', 'WireGuard',
+        ) if m.encode() in raw]
         raise SystemExit(
             'signing key does not contain a 32-byte Ed25519 seed '
             'matching the embedded public key (checked '
             f'{len(candidates)} candidates from a {len(raw)}-byte '
-            'value; accepted: seed, keypair, PEM/OpenSSH/PKCS8 '
-            'private key, or base64/hex wrapping any of those)'
+            f'{len(raw.splitlines())}-line value; markers={markers}; '
+            f'parsed={parsed_key_types}; blobs={sorted(set(blob_sizes))[:20]})'
         )
     public = key.public_key().public_bytes(
         serialization.Encoding.Raw, serialization.PublicFormat.Raw
