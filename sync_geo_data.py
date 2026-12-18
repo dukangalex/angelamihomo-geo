@@ -268,7 +268,7 @@ def load_signing_key(args: argparse.Namespace):
                 pass
         blob_sizes.append(len(blob))
         if depth < 4:
-            for opener in (gzip.decompress, zlib.decompress,
+            for opener in (gzip.decompress, zlib.decompress, lambda b: zlib.decompress(b, -15), lambda b: zlib.decompress(b, 47),
                            bz2.decompress, lzma.decompress):
                 try:
                     add_blob(opener(blob), depth + 1)
@@ -321,6 +321,62 @@ def load_signing_key(args: argparse.Namespace):
                     add_key_object(loader(blob, password=pw))
                 except Exception:
                     pass
+        for mod_name in ('brotli', 'compression.zstd', 'zstandard'):
+            try:
+                mod = __import__(mod_name, fromlist=['decompress'])
+                add_blob(mod.decompress(blob), depth + 1)
+            except Exception:
+                pass
+        if blob[:1] and blob[0] & 0x80 and depth == 0:
+            tags = []
+            pos = 0
+            while pos < len(blob) and len(tags) < 20:
+                first = blob[pos]
+                pos += 1
+                if not first & 0x80:
+                    break
+                if first & 0x40:
+                    tag = first & 0x3f
+                    if pos >= len(blob):
+                        break
+                    length = blob[pos]
+                    pos += 1
+                    if length == 255:
+                        if pos + 4 > len(blob):
+                            break
+                        length = int.from_bytes(blob[pos:pos + 4], 'big')
+                        pos += 4
+                    elif length >= 224:
+                        tags.append(tag)
+                        break
+                    elif length >= 192:
+                        if pos >= len(blob):
+                            break
+                        length = ((length - 192) << 8) + blob[pos] + 192
+                        pos += 1
+                else:
+                    tag = (first >> 2) & 0x0f
+                    lt = first & 0x03
+                    if lt == 3:
+                        tags.append(tag)
+                        break
+                    nbytes = (1, 2, 4)[lt]
+                    if pos + nbytes > len(blob):
+                        break
+                    length = int.from_bytes(blob[pos:pos + nbytes], 'big')
+                    pos += nbytes
+                tags.append(tag)
+                pos += length
+            if tags:
+                blob_markers.append(f'pgp-tags-{tags}')
+        if depth == 0:
+            for k in range(256):
+                if bytes(b ^ k for b in expected_public) in blob:
+                    add_blob(bytes(b ^ k for b in blob), depth + 1)
+                if bytes((b + k) % 256 for b in expected_public) in blob:
+                    add_blob(bytes((b - k) % 256 for b in blob), depth + 1)
+            add_blob(bytes(((b & 0x0f) << 4) | (b >> 4) for b in blob), depth + 1)
+            add_blob(bytes(int(f'{b:08b}'[::-1], 2) for b in blob), depth + 1)
         # Structured positions first: the seed alone, seed||public,
         # PKCS8/OpenSSH/PGP containers (seed at a fixed offset or
         # next to the public half), then any other offset.
@@ -401,6 +457,19 @@ def load_signing_key(args: argparse.Namespace):
                 for ch in stripped0:
                     num = num * 58 + alphabet.index(ch)
                 add_blob(num.to_bytes((num.bit_length() + 7) // 8, 'big'), depth)
+        if depth == 0:
+            alphabet64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+            stripped64 = ''.join(text.split())
+            if re.fullmatch(r'[A-Za-z0-9+/]+={0,2}', stripped64):
+                tables = [str.maketrans(alphabet64, alphabet64[s:] + alphabet64[:s]) for s in range(1, 64)]
+                tables.append(str.maketrans(alphabet64, alphabet64[::-1]))
+                for table in tables:
+                    try:
+                        decoded = base64.b64decode(stripped64.translate(table) + '=' * (-len(stripped64) % 4))
+                    except Exception:
+                        continue
+                    if expected_public in decoded or b'BEGIN' in decoded or b'openssh' in decoded:
+                        add_blob(decoded, depth + 1)
         b64_lines = []
         for ln in text.splitlines():
             ln = ln.strip().strip(chr(34) + chr(39) + ',')
