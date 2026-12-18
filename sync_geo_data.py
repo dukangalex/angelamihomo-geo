@@ -204,7 +204,8 @@ def load_signing_key(args: argparse.Namespace):
     """Return an Ed25519 private key object, or None for dry runs.
 
     Accepts a raw 32-byte seed, base64 of a 32-byte seed or
-    64-byte keypair, or a PEM PKCS8 key, from --signing-key-file
+    64-byte keypair, a PEM/OpenSSH/PKCS8 private key, or a long
+    base64/hex string wrapping any of those, from --signing-key-file
     or the ANGELA_DATA_SIGNING_KEY_B64 environment variable
     (the CI secret). The public half must match the app's
     embedded key or the run aborts before publishing anything
@@ -227,19 +228,140 @@ def load_signing_key(args: argparse.Namespace):
             "python 'cryptography' package required for signing"
         ) from None
     key = None
-    if raw.startswith(b"-----BEGIN"):
-        key = serialization.load_pem_private_key(raw, password=None)
-    else:
-        seed = raw
+    # Also accept long-form secrets: PEM/OpenSSH/PGP blocks (with
+    # escaped newlines or surrounding text), a complete private key,
+    # or a long base64/hex string wrapping any of those. A 32-byte
+    # candidate extracted below is only accepted when its public
+    # half matches the embedded key (checked again below), so
+    # scanning a decoded container for the seed cannot pick a
+    # wrong key.
+    expected_public = base64.b64decode(MANIFEST_PUBLIC_KEY_B64)
+    candidates: list[bytes] = []
+    seen: set[bytes] = set()
+
+    def add_candidate(seed: bytes) -> None:
+        if len(seed) == 32 and seed not in seen:
+            seen.add(seed)
+            candidates.append(seed)
+
+    def add_key_object(obj) -> None:
+        if isinstance(obj, Ed25519PrivateKey):
+            add_candidate(obj.private_bytes(
+                serialization.Encoding.Raw,
+                serialization.PrivateFormat.Raw,
+                serialization.NoEncryption(),
+            ))
+
+    def add_blob(blob: bytes, depth: int) -> None:
+        if not blob or len(blob) > 65536:
+            return
+        for loader in (serialization.load_der_private_key,
+                       serialization.load_ssh_private_key):
+            try:
+                add_key_object(loader(blob, password=None))
+            except Exception:
+                pass
+        # Structured positions first: the seed alone, seed||public,
+        # PKCS8/OpenSSH/PGP containers (seed at a fixed offset or
+        # next to the public half), then any other offset.
+        offsets = [0, len(blob) - 32]
+        pub_at = blob.find(expected_public)
+        if pub_at >= 0:
+            offsets += [pub_at - 32, pub_at + 32]
+        offsets += list(range(max(0, len(blob) - 31)))
+        for off in offsets:
+            if 0 <= off <= len(blob) - 32:
+                add_candidate(blob[off:off + 32])
+        if depth < 3:
+            try:
+                add_text(blob.decode('utf-8'), depth + 1)
+            except (UnicodeDecodeError, RecursionError):
+                pass
+
+    def add_base64(value: str, depth: int) -> None:
+        value = value.strip().strip(chr(34) + chr(39))
+        if len(value) < 40:
+            return
+        padded = value + '=' * (-len(value) % 4)
         try:
-            decoded = base64.b64decode(raw, validate=True)
-            if len(decoded) in (32, 64):
-                seed = decoded[:32]
+            blob = base64.b64decode(
+                padded.translate(str.maketrans('-_', '+/')))
         except Exception:
-            pass
-        if len(seed) != 32:
-            raise SystemExit("signing key is not a 32-byte Ed25519 seed")
-        key = Ed25519PrivateKey.from_private_bytes(seed)
+            return
+        add_blob(blob, depth)
+
+    def add_text(text: str, depth: int) -> None:
+        if depth > 3 or len(text) > 262144:
+            return
+        text = (text.replace(chr(92) + 'r', chr(10))
+                    .replace(chr(92) + 'n', chr(10))
+                    .replace(chr(92) + 't', chr(9)))
+        for block in re.findall(
+            r'-----BEGIN [^-]+-----.*?-----END [^-]+-----',
+            text, flags=re.DOTALL,
+        ):
+            labels = [s.strip() for s in
+                      re.findall(r'-----BEGIN ([^-]+)-----', block)]
+            inner = re.sub(r'-----BEGIN [^-]+-----', '', block)
+            inner = re.sub(r'-----END [^-]+-----', '', inner)
+            lines = [ln.strip() for ln in inner.splitlines()
+                     if ':' not in ln]
+            body = ''.join(''.join(lines).split()).split('=')[0]
+            # Re-wrap so a block flattened onto one line, or with
+            # spaces instead of newlines, still loads as PEM.
+            wrapped = chr(10).join(
+                body[i:i + 64] for i in range(0, len(body), 64))
+            for label in labels + ['PRIVATE KEY',
+                                   'OPENSSH PRIVATE KEY']:
+                pem = (f'-----BEGIN {label}-----{chr(10)}{wrapped}'
+                       f'{chr(10)}-----END {label}-----{chr(10)}')
+                for loader in (serialization.load_pem_private_key,
+                               serialization.load_ssh_private_key):
+                    try:
+                        add_key_object(loader(pem.encode(),
+                                              password=None))
+                    except Exception:
+                        pass
+            add_base64(body, depth)
+        add_base64(re.sub(r'[^A-Za-z0-9+/=_-]', '', text), depth)
+        for token in re.findall(r'[A-Za-z0-9+/=_-]{40,}', text):
+            add_base64(token, depth)
+        hexed = re.sub(r'[^0-9a-fA-F]', '', text)
+        alnum = re.sub(r'[^A-Za-z0-9]', '', text)
+        if (len(hexed) >= 64 and len(hexed) % 2 == 0
+                and len(hexed) >= 0.9 * len(alnum)):
+            try:
+                add_blob(bytes.fromhex(hexed), depth)
+            except ValueError:
+                pass
+        for token in re.findall(r'[0-9a-fA-F]{64,}', text):
+            if len(token) % 2 == 0:
+                try:
+                    add_blob(bytes.fromhex(token), depth)
+                except ValueError:
+                    pass
+
+    try:
+        add_text(raw.decode('utf-8'), 0)
+    except UnicodeDecodeError:
+        pass
+    add_blob(raw, 0)
+    for seed in candidates:
+        trial = Ed25519PrivateKey.from_private_bytes(seed)
+        public = trial.public_key().public_bytes(
+            serialization.Encoding.Raw, serialization.PublicFormat.Raw
+        )
+        if public == expected_public:
+            key = trial
+            break
+    if key is None:
+        raise SystemExit(
+            'signing key does not contain a 32-byte Ed25519 seed '
+            'matching the embedded public key (checked '
+            f'{len(candidates)} candidates from a {len(raw)}-byte '
+            'value; accepted: seed, keypair, PEM/OpenSSH/PKCS8 '
+            'private key, or base64/hex wrapping any of those)'
+        )
     public = key.public_key().public_bytes(
         serialization.Encoding.Raw, serialization.PublicFormat.Raw
     )
