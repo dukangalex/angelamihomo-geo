@@ -142,12 +142,17 @@ def extract_bundle(bundle: bytes, paths: list[str], work: Path) -> None:
         )
     out = work / "bundle-extract"
     out.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
+    result = subprocess.run(
         [seven, "x", "-y", f"-o{out}", str(archive)],
-        check=True,
+        check=False,
         capture_output=True,
         text=True,
     )
+    if result.returncode:
+        raise SystemExit(
+            f"7z extract failed ({result.returncode}):\n"
+            f"{result.stdout}\n{result.stderr}"
+        )
     # Bundle layout may differ from path-in-bundle prefixes; locate
     # each file by longest matching path suffix and stage it at p.
     for p in paths:
