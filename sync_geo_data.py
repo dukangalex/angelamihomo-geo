@@ -143,14 +143,42 @@ def extract_bundle(bundle: bytes, paths: list[str], work: Path) -> None:
     out = work / "bundle-extract"
     out.mkdir(parents=True, exist_ok=True)
     subprocess.run(
-        [seven, "x", "-y", f"-o{out}", str(archive), *paths],
+        [seven, "x", "-y", f"-o{out}", str(archive)],
         check=True,
         capture_output=True,
         text=True,
     )
+    # Bundle layout may differ from path-in-bundle prefixes; locate
+    # each file by longest matching path suffix and stage it at p.
+    for p in paths:
+        dest = out / p
+        if dest.is_file():
+            continue
+        want = Path(p).parts
+        best, best_score = None, 1
+        for cand in out.rglob(Path(p).name):
+            if not cand.is_file():
+                continue
+            have = cand.relative_to(out).parts
+            score = 0
+            for a, b in zip(reversed(want), reversed(have)):
+                if a != b:
+                    break
+                score += 1
+            if score > best_score:
+                best, best_score = cand, score
+        if best is not None:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(best, dest)
     missing = [p for p in paths if not (out / p).is_file()]
     if missing:
-        raise SystemExit(f"bundle is missing referenced paths: {missing}")
+        available = sorted(
+            str(c.relative_to(out)) for c in out.rglob("*") if c.is_file()
+        )
+        raise SystemExit(
+            f"bundle is missing referenced paths: {missing}\n"
+            f"available sample: {available[:50]}"
+        )
 
 
 def load_signing_key(args: argparse.Namespace):
