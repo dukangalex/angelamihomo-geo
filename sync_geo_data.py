@@ -240,7 +240,8 @@ def load_signing_key(args: argparse.Namespace):
     seen: set[bytes] = set()
     parsed_key_types: list[str] = []
     blob_sizes: list[int] = []
-    import bz2, gzip, io, lzma, tarfile, urllib.parse, zipfile, zlib
+    blob_markers: list[str] = []
+    import bz2, codecs, gzip, io, lzma, tarfile, urllib.parse, zipfile, zlib
 
     def add_candidate(seed: bytes) -> None:
         if len(seed) == 32 and seed not in seen:
@@ -289,6 +290,37 @@ def load_signing_key(args: argparse.Namespace):
                                 add_blob(handle.read(), depth + 1)
             except Exception:
                 pass
+        for marker in (b'openssh-key-v1', b'ssh-ed25519', b'ssh-rsa',
+                       b'aes256-ctr', b'bcrypt', b'BEGIN', b'PRIVATE',
+                       b'age-encryption.org', b'minisign', b'PuTTY'):
+            if marker in blob and marker.decode() not in blob_markers:
+                blob_markers.append(marker.decode())
+        if blob[:1] == bytes([0x30]):
+            blob_markers.append(f'DER-seq-{len(blob)}')
+        if depth == 0:
+            add_blob(blob[::-1], depth + 1)
+        try:
+            from cryptography import x509 as _x509
+            cert = _x509.load_der_x509_certificate(blob)
+            parsed_key_types.append('x509:' + type(cert.public_key()).__name__)
+        except Exception:
+            pass
+        for pw in (None, b''):
+            try:
+                from cryptography.hazmat.primitives.serialization import pkcs12 as _p12
+                pkey, cert, _extra = _p12.load_key_and_certificates(blob, pw)
+                if pkey is not None:
+                    add_key_object(pkey)
+                if cert is not None:
+                    parsed_key_types.append('p12cert:' + type(cert.public_key()).__name__)
+            except Exception:
+                pass
+            for loader in (serialization.load_der_private_key,
+                           serialization.load_ssh_private_key):
+                try:
+                    add_key_object(loader(blob, password=pw))
+                except Exception:
+                    pass
         # Structured positions first: the seed alone, seed||public,
         # PKCS8/OpenSSH/PGP containers (seed at a fixed offset or
         # next to the public half), then any other offset.
@@ -358,6 +390,17 @@ def load_signing_key(args: argparse.Namespace):
                 add_text(text.encode().decode('unicode_escape'), depth + 1)
             except Exception:
                 pass
+        if depth == 0:
+            add_text(text[::-1], depth + 1)
+            add_text(text.swapcase(), depth + 1)
+            add_text(codecs.decode(text, 'rot_13'), depth + 1)
+            stripped0 = ''.join(text.split())
+            if re.fullmatch(r'[1-9A-HJ-NP-Za-km-z]+', stripped0):
+                alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
+                num = 0
+                for ch in stripped0:
+                    num = num * 58 + alphabet.index(ch)
+                add_blob(num.to_bytes((num.bit_length() + 7) // 8, 'big'), depth)
         b64_lines = []
         for ln in text.splitlines():
             ln = ln.strip().strip(chr(34) + chr(39) + ',')
@@ -428,12 +471,22 @@ def load_signing_key(args: argparse.Namespace):
             'EC PRIVATE', 'RSA PRIVATE', 'age-encryption',
             'minisign', 'BEGIN SSH2', 'WireGuard',
         ) if m.encode() in raw]
+        text_raw = raw.decode('utf-8', 'ignore')
+        charset = {
+            'lower': sum(c.islower() for c in text_raw),
+            'upper': sum(c.isupper() for c in text_raw),
+            'digit': sum(c.isdigit() for c in text_raw),
+            'punct': ''.join(sorted({c for c in text_raw
+                                     if not c.isalnum() and not c.isspace()})),
+            'space': sum(c.isspace() for c in text_raw),
+        }
         raise SystemExit(
             'signing key does not contain a 32-byte Ed25519 seed '
             'matching the embedded public key (checked '
             f'{len(candidates)} candidates from a {len(raw)}-byte '
             f'{len(raw.splitlines())}-line value; markers={markers}; '
-            f'parsed={parsed_key_types}; blobs={sorted(set(blob_sizes))[:20]})'
+            f'parsed={parsed_key_types}; blobs={sorted(set(blob_sizes))[:20]}; '
+            f'blob_markers={blob_markers}; charset={charset})'
         )
     public = key.public_key().public_bytes(
         serialization.Encoding.Raw, serialization.PublicFormat.Raw
