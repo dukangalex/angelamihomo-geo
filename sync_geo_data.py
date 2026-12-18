@@ -134,21 +134,35 @@ def parse_managed_mrs(managed_js: str) -> list[tuple[str, str]]:
 def extract_bundle(bundle: bytes, paths: list[str], work: Path) -> None:
     archive = work / "BundleMRS.7z"
     archive.write_bytes(bundle)
+    out = work / "bundle-extract"
+    out.mkdir(parents=True, exist_ok=True)
+    extracted = False
+    try:
+        import py7zr
+
+        with py7zr.SevenZipFile(archive, "r") as z:
+            z.extractall(path=out)
+        extracted = True
+    except Exception as py_exc:  # fall back to 7z below
+        print(f"py7zr extract failed, falling back to 7z: {py_exc}")
     seven = shutil.which("7z") or shutil.which("7za") or shutil.which("7zz")
-    if seven is None:
+    if seven is None and not extracted:
         raise SystemExit(
             "7z not found: install p7zip-full (CI) or 7-Zip to extract "
             "the .mrs set from BundleMRS.7z"
         )
     out = work / "bundle-extract"
     out.mkdir(parents=True, exist_ok=True)
-    result = subprocess.run(
+    try:
+        result = subprocess.run(
         [seven, "x", "-y", f"-o{out}", str(archive)],
         check=False,
         capture_output=True,
         text=True,
     )
-    if result.returncode:
+    except Exception:
+        result = None
+    if not extracted and result is not None and result.returncode:
         raise SystemExit(
             f"7z extract failed ({result.returncode}):\n"
             f"{result.stdout}\n{result.stderr}"
