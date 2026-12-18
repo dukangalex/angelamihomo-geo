@@ -42,7 +42,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y p7zip-full
-          python3 -m pip install --quiet cryptography
+          python3 -m pip install --quiet cryptography py7zr
       - name: Mirror official daily build and publish signed releases
         env:
           GH_TOKEN: ${{ github.token }}
