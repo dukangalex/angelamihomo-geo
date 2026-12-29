@@ -108,7 +108,7 @@ EXTRA_MRS_PAIRS = [
 import ipaddress as _ipaddress
 import struct as _struct
 CHINA_OPERATOR_BASE = (
-    "https://raw.githubusercontent.com/gaoyifan/china-operator-ip/master"
+    "https://raw.githubusercontent.com/gaoyifan/china-operator-ip/ip-lists"
 )
 GEOIP_CN_ASSET = "geoip-cn.mrs"
 GEOIP_CN_BUNDLE_PATH = "geo/geoip/cn.mrs"
