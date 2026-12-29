@@ -290,25 +290,43 @@ def merge_geoip_cn(official: bytes, china_text: str, china6_text: str):
 
 
 def update_bundle_cn(bundle: bytes, merged: bytes, work: Path) -> bytes:
-    seven = shutil.which("7z") or shutil.which("7za") or shutil.which("7zz")
-    if seven is None:
-        raise SupplementError("7z not found for bundle update")
-    upd = (work / "bundle-update").resolve()
-    entry = upd / GEOIP_CN_BUNDLE_PATH
-    entry.parent.mkdir(parents=True, exist_ok=True)
-    entry.write_bytes(merged)
-    archive = (work / "BundleMRS-merged.7z").resolve()
-    archive.write_bytes(bundle)
-    ru = subprocess.run([seven, "u", "-y", str(archive), GEOIP_CN_BUNDLE_PATH], cwd=upd, capture_output=True, text=True)
-    if ru.returncode not in (0, 1):
-        raise SupplementError(f"7z update failed {ru.returncode}: {ru.stdout[-500:]} {ru.stderr[-500:]}")
-    # verify entry bytes round-trip
+    # Official BundleMRS.7z uses zstd-coded 7z (MetaCubeX codec);
+    # stock 7z cannot open it. py7zr can. Rebuild the whole
+    # archive with standard LZMA2, replacing only cn entry.
+    try:
+        import py7zr
+    except ImportError as exc:
+        raise SupplementError("py7zr not available") from exc
+    src = (work / "BundleMRS-official.7z").resolve()
+    src.write_bytes(bundle)
+    extract_dir = (work / "bundle-rebuild").resolve()
+    extract_dir.mkdir(parents=True, exist_ok=True)
+    with py7zr.SevenZipFile(src, "r") as z:
+        names = z.getnames()
+        z.extractall(path=extract_dir)
+    if GEOIP_CN_BUNDLE_PATH not in names:
+        raise SupplementError("bundle has no geo/geoip/cn.mrs entry")
+    (extract_dir / GEOIP_CN_BUNDLE_PATH).write_bytes(merged)
+    rebuilt = (work / "BundleMRS-merged.7z").resolve()
+    with py7zr.SevenZipFile(
+        rebuilt, "w", filters=[{"id": py7zr.FILTER_LZMA2, "preset": 6}]
+    ) as z:
+        z.writeall(extract_dir, ".")
     verify_dir = (work / "bundle-verify").resolve()
-    r = subprocess.run([seven, "x", "-y", f"-o{verify_dir}", str(archive), GEOIP_CN_BUNDLE_PATH], capture_output=True, text=True)
+    verify_dir.mkdir(parents=True, exist_ok=True)
+    with py7zr.SevenZipFile(rebuilt, "r") as z:
+        new_names = z.getnames()
+        z.extract(path=verify_dir, targets=[GEOIP_CN_BUNDLE_PATH])
     got = verify_dir / GEOIP_CN_BUNDLE_PATH
-    if r.returncode != 0 or not got.is_file() or got.read_bytes() != merged:
-        raise SupplementError(f"bundle cn verify mismatch rc={r.returncode} got={got.stat().st_size if got.is_file() else None} want={len(merged)} out={r.stdout[-300:]} err={r.stderr[-300:]}")
-    return archive.read_bytes()
+    if sorted(new_names) != sorted(names):
+        raise SupplementError(
+            f"bundle entry set changed {len(names)} -> {len(new_names)}"
+        )
+    if not got.is_file() or got.read_bytes() != merged:
+        raise SupplementError("bundle cn entry verify mismatch")
+    return rebuilt.read_bytes()
+
+
 
 
 def sha256_hex(data: bytes) -> str:
