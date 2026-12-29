@@ -293,17 +293,17 @@ def update_bundle_cn(bundle: bytes, merged: bytes, work: Path) -> bytes:
     seven = shutil.which("7z") or shutil.which("7za") or shutil.which("7zz")
     if seven is None:
         raise SupplementError("7z not found for bundle update")
-    upd = work / "bundle-update"
+    upd = (work / "bundle-update").resolve()
     entry = upd / GEOIP_CN_BUNDLE_PATH
     entry.parent.mkdir(parents=True, exist_ok=True)
     entry.write_bytes(merged)
-    archive = work / "BundleMRS-merged.7z"
+    archive = (work / "BundleMRS-merged.7z").resolve()
     archive.write_bytes(bundle)
     ru = subprocess.run([seven, "u", "-y", str(archive), GEOIP_CN_BUNDLE_PATH], cwd=upd, capture_output=True, text=True)
     if ru.returncode not in (0, 1):
         raise SupplementError(f"7z update failed {ru.returncode}: {ru.stdout[-500:]} {ru.stderr[-500:]}")
     # verify entry bytes round-trip
-    verify_dir = work / "bundle-verify"
+    verify_dir = (work / "bundle-verify").resolve()
     r = subprocess.run([seven, "x", "-y", f"-o{verify_dir}", str(archive), GEOIP_CN_BUNDLE_PATH], capture_output=True, text=True)
     got = verify_dir / GEOIP_CN_BUNDLE_PATH
     if r.returncode != 0 or not got.is_file() or got.read_bytes() != merged:
