@@ -303,8 +303,10 @@ def update_bundle_cn(bundle: bytes, merged: bytes, work: Path) -> bytes:
     if r.returncode not in (0, 1):
         raise SupplementError(f"7z update failed {r.returncode}: {r.stdout[-500:]} {r.stderr[-500:]}")
     # verify entry bytes round-trip
-    r = subprocess.run([seven, "e", "-so", "-y", str(archive), GEOIP_CN_BUNDLE_PATH], capture_output=True)
-    if r.returncode != 0 or r.stdout != merged:
+    verify_dir = work / "bundle-verify"
+    r = subprocess.run([seven, "x", "-y", f"-o{verify_dir}", str(archive), GEOIP_CN_BUNDLE_PATH], capture_output=True, text=True)
+    got = verify_dir / GEOIP_CN_BUNDLE_PATH
+    if r.returncode != 0 or not got.is_file() or got.read_bytes() != merged:
         raise SupplementError("bundle cn entry verify mismatch")
     return archive.read_bytes()
 
