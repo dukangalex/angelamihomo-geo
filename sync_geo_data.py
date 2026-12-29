@@ -311,14 +311,19 @@ def update_bundle_cn(bundle: bytes, merged: bytes, work: Path) -> bytes:
     with py7zr.SevenZipFile(
         rebuilt, "w", filters=[{"id": py7zr.FILTER_LZMA2, "preset": 6}]
     ) as z:
-        z.writeall(extract_dir, ".")
+        for name in names:
+            f = extract_dir / name
+            if f.is_file():
+                z.write(f, name)
     verify_dir = (work / "bundle-verify").resolve()
     verify_dir.mkdir(parents=True, exist_ok=True)
     with py7zr.SevenZipFile(rebuilt, "r") as z:
         new_names = z.getnames()
         z.extract(path=verify_dir, targets=[GEOIP_CN_BUNDLE_PATH])
     got = verify_dir / GEOIP_CN_BUNDLE_PATH
-    if sorted(new_names) != sorted(names):
+    if sorted(n for n in new_names if not n.endswith("/")) != sorted(
+        n for n in names if not n.endswith("/")
+    ):
         raise SupplementError(
             f"bundle entry set changed {len(names)} -> {len(new_names)}"
         )
