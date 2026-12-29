@@ -299,15 +299,15 @@ def update_bundle_cn(bundle: bytes, merged: bytes, work: Path) -> bytes:
     entry.write_bytes(merged)
     archive = work / "BundleMRS-merged.7z"
     archive.write_bytes(bundle)
-    r = subprocess.run([seven, "u", "-y", str(archive), GEOIP_CN_BUNDLE_PATH], cwd=upd, capture_output=True, text=True)
-    if r.returncode not in (0, 1):
-        raise SupplementError(f"7z update failed {r.returncode}: {r.stdout[-500:]} {r.stderr[-500:]}")
+    ru = subprocess.run([seven, "u", "-y", str(archive), GEOIP_CN_BUNDLE_PATH], cwd=upd, capture_output=True, text=True)
+    if ru.returncode not in (0, 1):
+        raise SupplementError(f"7z update failed {ru.returncode}: {ru.stdout[-500:]} {ru.stderr[-500:]}")
     # verify entry bytes round-trip
     verify_dir = work / "bundle-verify"
     r = subprocess.run([seven, "x", "-y", f"-o{verify_dir}", str(archive), GEOIP_CN_BUNDLE_PATH], capture_output=True, text=True)
     got = verify_dir / GEOIP_CN_BUNDLE_PATH
     if r.returncode != 0 or not got.is_file() or got.read_bytes() != merged:
-        raise SupplementError("bundle cn entry verify mismatch")
+        raise SupplementError(f"bundle cn verify mismatch rc={r.returncode} got={got.stat().st_size if got.is_file() else None} want={len(merged)} out={r.stdout[-300:]} err={r.stderr[-300:]}")
     return archive.read_bytes()
 
 
