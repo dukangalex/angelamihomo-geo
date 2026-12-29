@@ -7,7 +7,9 @@ own data repository as dated, signed releases:
   geo-data-YYYY.MM.DD    geoip.dat, geosite.dat, geoip.metadb,
                          ASN.mmdb, the 50 .mrs rule files the
                          managed script references, managed.js
-  core-bundle-YYYY.MM.DD BundleMRS.7z (official bytes, as-is),
+  core-bundle-YYYY.MM.DD BundleMRS.7z (official bytes except
+                         geo/geoip/cn.mrs, merged with the
+                         china-operator-ip BGP supplement),
                          zash.zip (carried from the previous
                          bundle unless --zash-url is given)
 
@@ -30,6 +32,10 @@ Sources (official channels only):
     with a fresh copy, otherwise the previous geo-data
     release's ASN.mmdb is carried over byte-for-byte and the
     release notes say so.
+  - geoip-cn supplement: gaoyifan/china-operator-ip pure-BGP
+    china.txt/china6.txt (MIT) union-merged into geoip-cn.mrs
+    and BundleMRS geo/geoip/cn.mrs; guards degrade both to
+    official bytes and the notes say so. china-rir never used.
   - managed.js comes from the app repository (main branch by
     default); its project geo URLs are re-pointed at the new
     dated tag before inclusion.
@@ -90,6 +96,217 @@ EXTRA_MRS_PAIRS = [
         "geo/geosite/category-scholar-!cn.mrs",
     ),
 ]
+
+
+
+# --- china-operator-ip supplement (embedded merge_geoip_cn) ---
+# Policy: pure-BGP china.txt/china6.txt only (MIT, gaoyifan/
+# china-operator-ip); china-rir never. Union only, guards
+# degrade to official bytes. Both geoip-cn.mrs asset and
+# BundleMRS geo/geoip/cn.mrs entry get the merged bytes, or
+# neither (app seed is bundle-authoritative).
+import ipaddress as _ipaddress
+import struct as _struct
+CHINA_OPERATOR_BASE = (
+    "https://raw.githubusercontent.com/gaoyifan/china-operator-ip/master"
+)
+GEOIP_CN_ASSET = "geoip-cn.mrs"
+GEOIP_CN_BUNDLE_PATH = "geo/geoip/cn.mrs"
+MAX_SUPPLEMENT_V4_FRACTION = 0.01
+
+
+class SupplementError(Exception):
+    pass
+
+
+def _zstd(data: bytes, decompress: bool) -> bytes:
+    args = ["zstd", "-q", "-c"] + (["-d"] if decompress else [])
+    try:
+        out = subprocess.run(args, input=data, capture_output=True)
+    except FileNotFoundError as exc:
+        raise SupplementError("zstd CLI not found") from exc
+    if out.returncode != 0:
+        raise SupplementError(
+            f"zstd {'decompress' if decompress else 'compress'} "
+            f"failed: {out.stderr.decode(errors='replace')[:200]}"
+        )
+    return out.stdout
+
+
+def parse_mrs_ipcidr(data: bytes):
+    """MRSv1/IPCIDR bytes -> list of (start, end) ip_address pairs."""
+    raw = _zstd(data, decompress=True)
+    if len(raw) < 30 or raw[:4] != b"MRS\x01":
+        raise SupplementError("not an MRSv1 file")
+    if raw[4] != 1:  # behavior: 1 = IPCIDR
+        raise SupplementError(f"MRS behavior {raw[4]} is not IPCIDR")
+    count, extra = _struct.unpack(">qq", raw[5:21])
+    off = 21 + extra
+    if extra < 0 or off + 9 > len(raw):
+        raise SupplementError("MRS header truncated")
+    version = raw[off]
+    off += 1
+    if version != 1:
+        raise SupplementError(f"MRS ipcidr version {version} unsupported")
+    n, = _struct.unpack(">q", raw[off:off + 8])
+    off += 8
+    if n < 0 or off + 32 * n != len(raw):
+        raise SupplementError(
+            f"MRS range count {n} does not match payload length"
+        )
+    ranges = []
+    for _ in range(n):
+        a = _ipaddress.ip_address(raw[off:off + 16])
+        b = _ipaddress.ip_address(raw[off + 16:off + 32])
+        off += 32
+        if isinstance(a, _ipaddress.IPv6Address) and a.ipv4_mapped:
+            a = a.ipv4_mapped
+        if isinstance(b, _ipaddress.IPv6Address) and b.ipv4_mapped:
+            b = b.ipv4_mapped
+        if a.version != b.version or int(a) > int(b):
+            raise SupplementError("MRS range endpoints invalid")
+        ranges.append((a, b))
+    cidrs = sum(
+        len(list(_ipaddress.summarize_address_range(a, b)))
+        for a, b in ranges
+    )
+    if cidrs != count:
+        raise SupplementError(
+            f"MRS header count {count} != summarized CIDRs {cidrs}"
+        )
+    return ranges
+
+
+def build_mrs_ipcidr(ranges) -> bytes:
+    merged = _merge_ranges(ranges)
+    cidrs = sum(
+        len(list(_ipaddress.summarize_address_range(a, b)))
+        for a, b in merged
+    )
+    buf = bytearray(b"MRS\x01")
+    buf.append(1)  # IPCIDR
+    buf += _struct.pack(">qq", cidrs, 0)
+    buf.append(1)  # ipcidr version
+    buf += _struct.pack(">q", len(merged))
+    for a, b in merged:
+        for addr in (a, b):
+            if addr.version == 4:
+                buf += b"\x00" * 10 + b"\xff\xff" + addr.packed
+            else:
+                buf += addr.packed
+    return _zstd(bytes(buf), decompress=False)
+
+
+def _merge_ranges(ranges):
+    out = []
+    for a, b in sorted(ranges, key=lambda r: (r[0].version, int(r[0]))):
+        if (
+            out
+            and a.version == out[-1][1].version
+            and int(a) <= int(out[-1][1]) + 1
+        ):
+            if int(b) > int(out[-1][1]):
+                out[-1] = (out[-1][0], b)
+        else:
+            out.append((a, b))
+    return out
+
+
+def _address_count(ranges, version: int) -> int:
+    return sum(
+        int(b) - int(a) + 1 for a, b in ranges if a.version == version
+    )
+
+
+def parse_supplement(china_text: str, china6_text: str):
+    ranges = []
+    for label, text, version, lo, hi in (
+        ("china.txt", china_text, 4, 1000, 20000),
+        ("china6.txt", china6_text, 6, 100, 10000),
+    ):
+        nets = []
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                net = _ipaddress.ip_network(line, strict=True)
+            except ValueError as exc:
+                raise SupplementError(
+                    f"{label}: bad CIDR {line!r}"
+                ) from exc
+            if net.version != version:
+                raise SupplementError(
+                    f"{label}: {line} is not IPv{version}"
+                )
+            if not net.is_global:
+                raise SupplementError(
+                    f"{label}: {line} is not a global range"
+                )
+            nets.append(net)
+        if not lo <= len(nets) <= hi:
+            raise SupplementError(
+                f"{label}: {len(nets)} nets outside plausible "
+                f"range {lo}-{hi}"
+            )
+        ranges += [
+            (n.network_address, n.broadcast_address) for n in nets
+        ]
+    return ranges
+
+
+def merge_geoip_cn(official: bytes, china_text: str, china6_text: str):
+    """Return (merged_mrs_bytes, stats dict). Raises SupplementError."""
+    own = _merge_ranges(parse_mrs_ipcidr(official))
+    supplement = parse_supplement(china_text, china6_text)
+    merged = _merge_ranges(own + supplement)
+
+    own_v4 = _address_count(own, 4)
+    added_v4 = _address_count(merged, 4) - own_v4
+    if own_v4 <= 0:
+        raise SupplementError("official geoip-cn has no IPv4 ranges")
+    if added_v4 < 0 or added_v4 > own_v4 * MAX_SUPPLEMENT_V4_FRACTION:
+        raise SupplementError(
+            f"supplement adds {added_v4} IPv4 addresses "
+            f"({added_v4 / own_v4:.2%} of official), over the "
+            f"{MAX_SUPPLEMENT_V4_FRACTION:.0%} guard; refusing"
+        )
+
+    merged_bytes = build_mrs_ipcidr(merged)
+    # Round-trip: exactly the union, verified from the bytes that
+    # will actually be published.
+    reparsed = _merge_ranges(parse_mrs_ipcidr(merged_bytes))
+    if reparsed != merged:
+        raise SupplementError("merged MRS round-trip mismatch")
+    stats = {
+        "official_ranges": len(own),
+        "merged_ranges": len(merged),
+        "added_ipv4_addresses": added_v4,
+        "added_ipv6_addresses": (
+            _address_count(merged, 6) - _address_count(own, 6)
+        ),
+    }
+    return merged_bytes, stats
+
+
+def update_bundle_cn(bundle: bytes, merged: bytes, work: Path) -> bytes:
+    seven = shutil.which("7z") or shutil.which("7za") or shutil.which("7zz")
+    if seven is None:
+        raise SupplementError("7z not found for bundle update")
+    upd = work / "bundle-update"
+    entry = upd / GEOIP_CN_BUNDLE_PATH
+    entry.parent.mkdir(parents=True, exist_ok=True)
+    entry.write_bytes(merged)
+    archive = work / "BundleMRS-merged.7z"
+    archive.write_bytes(bundle)
+    r = subprocess.run([seven, "u", "-y", str(archive), GEOIP_CN_BUNDLE_PATH], cwd=upd, capture_output=True, text=True)
+    if r.returncode not in (0, 1):
+        raise SupplementError(f"7z update failed {r.returncode}: {r.stdout[-500:]} {r.stderr[-500:]}")
+    # verify entry bytes round-trip
+    r = subprocess.run([seven, "e", "-so", "-y", str(archive), GEOIP_CN_BUNDLE_PATH], capture_output=True)
+    if r.returncode != 0 or r.stdout != merged:
+        raise SupplementError("bundle cn entry verify mismatch")
+    return archive.read_bytes()
 
 
 def sha256_hex(data: bytes) -> str:
@@ -741,6 +958,33 @@ def main() -> int:
     geo_files: dict[str, bytes] = {}
     for asset, bundle_path in pairs:
         geo_files[asset] = (work / "bundle-extract" / bundle_path).read_bytes()
+    supplement_note = ""
+    bundle_merged = bundle
+    try:
+        if geo_files.get(GEOIP_CN_ASSET) is None:
+            raise SupplementError("geoip-cn.mrs not in managed pairs")
+        china_text = fetch(f"{CHINA_OPERATOR_BASE}/china.txt").decode()
+        china6_text = fetch(f"{CHINA_OPERATOR_BASE}/china6.txt").decode()
+        merged_cn, stats = merge_geoip_cn(
+            geo_files[GEOIP_CN_ASSET], china_text, china6_text
+        )
+        bundle_merged = update_bundle_cn(bundle, merged_cn, work)
+        geo_files[GEOIP_CN_ASSET] = merged_cn
+        supplement_note = (
+            f"geoip-cn.mrs (and BundleMRS.7z geo/geoip/cn.mrs) "
+            f"union-merged with the pure-BGP China ranges from "
+            f"gaoyifan/china-operator-ip (MIT): "
+            f"+{stats['added_ipv4_addresses']} IPv4 addresses, "
+            f"official ranges never removed. "
+        )
+        print(f"geoip-cn supplement merged: {stats}")
+    except Exception as exc:
+        bundle_merged = bundle
+        supplement_note = (
+            f"geoip-cn supplement NOT applied this run "
+            f"({exc}); official bytes used for both copies. "
+        )
+        print(f"geoip-cn supplement degraded to official: {exc}")
     for name in GEOX_ASSETS:
         geo_files[name] = fetch_official(name)
 
@@ -770,7 +1014,7 @@ def main() -> int:
         if args.zash_url
         else carry_asset("core-bundle-", "zash.zip")
     )
-    bundle_files = {"BundleMRS.7z": bundle, "zash.zip": zash}
+    bundle_files = {"BundleMRS.7z": bundle_merged, "zash.zip": zash}
 
     key = load_signing_key(args)
     if args.publish and key is None:
@@ -786,7 +1030,7 @@ def main() -> int:
         f"{len(pairs)} .mrs rule files come from the official "
         f"MetaCubeX/meta-rules-dat daily release (sidecar SHA-256 "
         f"verified; .mrs extracted from the official BundleMRS.7z "
-        f"by the managed script's path-in-bundle list). {asn_note} "
+        f"by the managed script's path-in-bundle list). {supplement_note}{asn_note} "
         f"ASN source: DB-IP ASN Lite, CC BY 4.0, IP Geolocation "
         f"by DB-IP. managed.js is the project's built-in script "
         f"distribution copy.\n\n"
@@ -797,8 +1041,9 @@ def main() -> int:
     bundle_notes = (
         f"Core bundle mirror · {args.date}\n\n"
         f"BundleMRS.7z is the official MetaCubeX/meta-rules-dat "
-        f"daily build, mirrored byte-for-byte (sidecar SHA-256 "
-        f"verified). zash.zip is the zashboard panel package. "
+        f"daily build (sidecar SHA-256 verified), with one "
+        f"exception: {supplement_note}All other entries are "
+        f"official bytes. zash.zip is the zashboard panel package. "
         f"sha256sums.txt carries an Ed25519 detached signature "
         f"(sha256sums.txt.sig) verified by the app.\n"
     )

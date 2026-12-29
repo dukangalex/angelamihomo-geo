@@ -41,7 +41,7 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y p7zip-full
+          sudo apt-get install -y p7zip-full zstd
           python3 -m pip install --quiet cryptography py7zr
       - name: Mirror official daily build and publish signed releases
         env:

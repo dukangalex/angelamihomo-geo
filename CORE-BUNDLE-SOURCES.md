@@ -131,3 +131,7 @@ official channel counts.
   upgraded from v3.29.1
 - Size: 2,894,440 B
 - SHA-256: `ec794e7c4daf4c839ecbc0a1292fdaf7bc7a6e3e4a4ce284db2b32379145c278`
+
+## 2026-12-29 补漏合并（china-operator-ip）
+
+自每日同步起，BundleMRS.7z 不再逐字节镜像：仅 `geo/geoip/cn.mrs` 一条与 geo-data 的 `geoip-cn.mrs` 同为合并版——官方 cn 集并入 gaoyifan/china-operator-ip（MIT）纯 BGP china.txt/china6.txt 补漏，官方段不删；china-rir 永不使用。护栏（补漏 IPv4 新增 ≤官方 1% 等）失败时两处降级官方字节，发布说明明示。其余条目官方字节不变。

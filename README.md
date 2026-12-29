@@ -8,7 +8,7 @@ AngelaMihomo 的自有数据仓。App 的全部运行时数据自此从本仓 Re
 | 核心附带包 | `core-bundle-<年>.<月>` | 规则集整包与面板 UI 包 |
 | 城市级地理库 | `v<年>.<月>.<序号>` | 城市级 IP 地理数据（AMCity 格式） |
 
-三条线共用同一套数据纪律：只用官方原版、来源链可查；每份 Release 附 SHA-256 清单与 Ed25519 分离签名，App 以内置公钥验签通过后才信任。
+三条线共用同一套数据纪律：只用官方原版、来源链可查（唯一例外：geoip-cn.mrs 与 BundleMRS.7z 内 geo/geoip/cn.mrs 并入 gaoyifan/china-operator-ip 纯 BGP 中国段补漏，MIT，官方段不删，护栏失败降级官方字节并在发布说明明示）；每份 Release 附 SHA-256 清单与 Ed25519 分离签名，App 以内置公钥验签通过后才信任。
 
 ## 运行时数据镜像（geo-data-2026.11）
 
@@ -21,7 +21,7 @@ App 的 GEO 资源、规则集与内置脚本的数据通道镜像，共 57 个�
 
 ## 核心附带包（core-bundle）
 
-规则集整包与面板 UI 包：`BundleMRS.7z`（MetaCubeX 官方原件）与 `zash.zip`（面板 UI），附 `sha256sums.txt` 与签名，验签纪律同上。各版资产的完整来源链（官方地址、取回日期、哈希）记于对应 Release 正文。
+规则集整包与面板 UI 包：`BundleMRS.7z`（MetaCubeX 官方原件，仅 geo/geoip/cn.mrs 为上述补漏合并版）与 `zash.zip`（面板 UI），附 `sha256sums.txt` 与签名，验签纪律同上。各版资产的完整来源链（官方地址、取回日期、哈希）记于对应 Release 正文。
 
 ## 城市级地理库
 
@@ -69,7 +69,7 @@ App 的 GEO 资源、规则集与内置脚本的数据通道镜像，共 57 个�
 Self-hosted data repository for **AngelaMihomo**. All runtime data of the app is served from this repository's Releases — fetched on first launch and during daily checks, verified against a SHA-256 manifest with an Ed25519 detached signature (the app verifies with its embedded public key), and used locally afterwards. The app never contacts third-party data services at runtime. Three release lines:
 
 - **geo-data-<year>.<month>** — runtime data mirror: GEO resources (`geoip.metadb`, `geosite.dat`, `geoip.dat`), 50 `.mrs` rule sets (source: official MetaCubeX/meta-rules-dat releases), `ASN.mmdb` (DB-IP ASN Lite, CC BY 4.0 — IP Geolocation by [DB-IP](https://db-ip.com)), and the distribution copy of the app's managed script.
-- **core-bundle-<year>.<month>** — bundled rule-set archive (`BundleMRS.7z`, official MetaCubeX original) and dashboard UI package (`zash.zip`), with manifest and signature; full provenance is recorded in each Release's notes.
+- **core-bundle-<year>.<month>** — bundled rule-set archive (`BundleMRS.7z`, official MetaCubeX original except geo/geoip/cn.mrs merged with the gaoyifan/china-operator-ip pure-BGP supplement, MIT) and dashboard UI package (`zash.zip`), with manifest and signature; full provenance is recorded in each Release's notes.
 - **v<year>.<month>.<n>** — city-level IP geolocation in the compact AMCITY format (see FORMAT.md), built from DB-IP's **IP to City Lite** database (official download: https://db-ip.com/db/download/ip-to-city-lite), licensed under CC BY 4.0. Fields are trimmed to country / region / city; within a grid cell that contains multiple city records, the record covering the largest share wins.
 
 Build scripts in this repository are GPL-3.0; the data remains under its respective licenses (DB-IP data under CC BY 4.0).
